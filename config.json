@@ -1,0 +1,15 @@
+{
+  "name": "Jarvis LLM",
+  "version": "1.0",
+  "slug": "jarvis_llm_gaillard",
+  "description": "Interface LLM pour Home Assistant",
+  "arch": ["amd64", "armv7", "armhf", "aarch64"],
+  "startup": "application",
+  "boot": "auto",
+  "ingress": true,
+  "ingress_port": 8099,
+  "host_network": true,
+  "panel_icon": "mdi:robot",
+  "panel_title": "Jarvis",
+  "webui": "http://[HOST]:8099"
+}

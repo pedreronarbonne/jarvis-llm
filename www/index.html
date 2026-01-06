@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Jarvis LLM - Home Assistant</title>
+<style>
+body { font-family:sans-serif; background:#343541; color:#ececf1; margin:0; display:flex; height:100vh; overflow:hidden; }
+.sidebar { width:260px; background:#202123; display:flex; flex-direction:column; border-right:1px solid #4d4d4f; }
+.sidebar-header { padding:16px; border-bottom:1px solid #4d4d4f; }
+.new-chat-btn { width:100%; background:#343541; border:1px solid #565869; color:#ececf1; padding:12px; border-radius:6px; cursor:pointer; margin-bottom:10px; }
+.conversations-list { flex:1; overflow-y:auto; padding:8px; }
+.conversation-item { padding:12px; margin-bottom:4px; border-radius:6px; cursor:pointer; background:transparent; border:none; text-align:left; width:100%; display:flex; justify-content:space-between; align-items:center; }
+.conversation-item.active { background:#343541; }
+.delete-btn { opacity:0; background:#8b4545; border:none; color:white; padding:4px 8px; border-radius:4px; cursor:pointer; font-size:12px; }
+.conversation-item:hover .delete-btn { opacity:1; }
+.user-info { display:flex; align-items:center; gap:10px; padding:12px; background:#343541; border-radius:6px; margin-bottom:10px; }
+.user-avatar { width:32px; height:32px; border-radius:50%; overflow:hidden; background:#19c37d; display:flex; align-items:center; justify-content:center; font-size:16px; }
+.main-content { flex:1; display:flex; flex-direction:column; }
+.header { background:#343541; padding:12px 20px; display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #4d4d4f; }
+.chat-container { flex:1; overflow-y:auto; padding:20px; display:flex; flex-direction:column; gap:20px; }
+.message { display:flex; gap:16px; padding:16px; border-radius:8px; max-width:80%; }
+.message.user { background:#40414f; margin-left:auto; }
+.message.assistant { background:#444654; }
+.message.error { background:#8b4545; }
+.message-content { line-height:1.6; white-space:pre-wrap; }
+.input-container { padding:20px; background:#40414f; border-top:1px solid #4d4d4f; position:relative; }
+.input-field { width:100%; padding:12px; border-radius:12px; border:1px solid #565869; background:#40414f; color:#ececf1; resize:none; min-height:52px; }
+.send-btn { position:absolute; right:20px; bottom:20px; background:#19c37d; color:white; border:none; padding:8px 12px; border-radius:6px; cursor:pointer; }
+.login-screen { position:fixed; top:0; left:0; width:100%; height:100%; background:#343541; display:flex; align-items:center; justify-content:center; z-index:2000; }
+.login-box { background:#40414f; padding:40px; border-radius:12px; max-width:400px; width:90%; text-align:center; }
+.login-box input { width:100%; padding:12px; margin:8px 0; border-radius:6px; border:1px solid #565869; background:#202123; color:#ececf1; }
+.login-btn { width:100%; padding:12px; background:#19c37d; border:none; border-radius:6px; cursor:pointer; color:white; margin-top:10px; }
+.error-message { color:#ff6b6b; margin-top:10px; }
+</style>
+</head>
+<body>
+
+<!-- Login -->
+<div class="login-screen" id="loginScreen">
+  <div class="login-box">
+    <h2>Connexion Home Assistant</h2>
+    <input type="text" id="haUsername" placeholder="Nom d'utilisateur">
+    <input type="password" id="haPassword" placeholder="Mot de passe">
+    <button class="login-btn" id="loginButton">Se connecter</button>
+    <div class="error-message" id="loginError"></div>
+  </div>
+</div>
+
+<!-- Sidebar -->
+<div class="sidebar">
+  <div class="sidebar-header">
+    <button class="new-chat-btn" onclick="newConversation()">➕ Nouvelle conversation</button>
+  </div>
+  <div class="user-info">
+    <div class="user-avatar" id="userAvatar">👤</div>
+    <div id="userName">Utilisateur</div>
+  </div>
+  <div class="conversations-list" id="conversationsList"></div>
+</div>
+
+<!-- Main -->
+<div class="main-content">
+  <div class="header"><h1>Jarvis LLM</h1></div>
+  <div class="chat-container" id="chatContainer"></div>
+  <div class="input-container">
+    <textarea class="input-field" id="messageInput" placeholder="Envoyez un message..." rows="1"></textarea>
+    <button class="send-btn" onclick="sendMessage()">Envoyer</button>
+  </div>
+</div>
+
+<script>
+// Variables globales
+let accessToken = null;
+let ws = null;
+let messageId = 1;
+let pendingMessages = new Map();
+let isAuthenticated = false;
+let conversations = [];
+let currentConversationId = null;
+let haConversationId = null;
+let config = { username:'', userInfo:null, assistant:'conversation.hf_co_unsloth_qwen3_vl_8b_instruct_gguf_q8_0_ai_agent' };
+
+// Vérifier Ingress
+const isIngress = window.location.pathname.startsWith('/api/hassio_ingress/');
+
+// Initialisation
+document.addEventListener('DOMContentLoaded', async () => {
+  if(isIngress){
+    document.getElementById('loginScreen').style.display='none';
+    await fetchUserInfo();
+    connectWebSocket();
+  } else {
+    document.getElementById('loginScreen').style.display='flex';
+  }
+
+  document.getElementById('loginButton').addEventListener('click', login);
+  document.getElementById('messageInput').addEventListener('input', autoResize);
+  document.getElementById('messageInput').addEventListener('keydown', handleKeyPress);
+});
+
+// Login fallback
+async function login(){
+  const username = document.getElementById('haUsername').value.trim();
+  const password = document.getElementById('haPassword').value;
+  const errorDiv = document.getElementById('loginError');
+  errorDiv.textContent='';
+
+  if(!username || !password){ errorDiv.textContent='Veuillez saisir vos identifiants'; return; }
+
+  try {
+    const res = await fetch('/auth/token',{
+      method:'POST',
+      headers:{'Content-Type':'application/x-www-form-urlencoded'},
+      body:new URLSearchParams({grant_type:'password',username,password,client_id:'jarvis_llm'})
+    });
+    if(!res.ok) throw new Error('Identifiants incorrects');
+    const data = await res.json();
+    accessToken = data.access_token;
+    localStorage.setItem('ha_access_token', accessToken);
+    document.getElementById('loginScreen').style.display='none';
+    await fetchUserInfo();
+    connectWebSocket();
+  } catch(e){ errorDiv.textContent=e.message; console.error(e); }
+}
+
+// Récupération infos utilisateur
+async function fetchUserInfo(){
+  try {
+    const res = await fetch('/auth/user', { headers: accessToken ? {Authorization:'Bearer '+accessToken} : {} });
+    if(!res.ok) throw new Error('Impossible de récupérer utilisateur');
+    const data = await res.json();
+    const name = data.name || data.username;
+    const avatarUrl = data.credentials?.[0]?.user?.picture || '';
+    document.getElementById('userName').textContent=name;
+    if(avatarUrl){ const avatarDiv=document.getElementById('userAvatar'); avatarDiv.innerHTML=''; const img=document.createElement('img'); img.src=avatarUrl; img.style.width='100%'; img.style.height='100%'; avatarDiv.appendChild(img); }
+    config.username=data.username || data.id; config.userInfo=data;
+    loadConversations();
+  } catch(e){ console.error(e); }
+}
+
+// WebSocket HA
+function connectWebSocket(){
+  const protocol=window.location.protocol==='https:'?'wss:':'ws:';
+  const wsUrl=`${protocol}//${window.location.host}/api/websocket`;
+  ws=new WebSocket(wsUrl);
+  ws.onopen=()=>console.log('WebSocket connecté');
+  ws.onmessage=ev=>handleWSMessage(JSON.parse(ev.data));
+  ws.onclose=()=>{ console.log('WebSocket déconnecté'); setTimeout(connectWebSocket,3000); };
+}
+
+function handleWSMessage(msg){
+  if(msg.type==='auth_required'){ sendWS({type:'auth',access_token:accessToken}); }
+  if(msg.type==='auth_ok'){ isAuthenticated=true; }
+  if(msg.type==='result'){ const cb=pendingMessages.get(msg.id); if(cb){ cb(msg); pendingMessages.delete(msg.id); } }
+}
+
+function sendWS(data){ if(ws && ws.readyState===WebSocket.OPEN) ws.send(JSON.stringify(data)); }
+function sendCommand(type,data={}){ return new Promise((resolve,reject)=>{ const id=messageId++; pendingMessages.set(id,r=>r.success?resolve(r.result):reject(new Error(r.error?.message||'Erreur'))); sendWS({id,type,...data}); setTimeout(()=>{ if(pendingMessages.has(id)){ pendingMessages.delete(id); reject(new Error('Timeout')); } },30000); }); }
+
+// Conversations
+function generateId(){ return 'conv_'+Date.now()+'_'+Math.random().toString(36).substr(2,9); }
+function newConversation(){ const id=generateId(); const conv={id,title:'Nouvelle conversation',messages:[],haConversationId:null,createdAt:new Date().toISOString()}; conversations.unshift(conv); saveConversations(); loadConversation(id); renderConversationsList(); }
+function loadConversation(id){ currentConversationId=id; localStorage.setItem('current_conv_'+config.username,id); const conv=conversations.find(c=>c.id===id); if(!conv) return; haConversationId=conv.haConversationId||null; const chat=document.getElementById('chatContainer'); chat.innerHTML=''; if(conv.messages.length===0){ addMessage('Bonjour ! Je suis votre assistant Home Assistant.', 'assistant', false); } else { conv.messages.forEach(m=>addMessage(m.content,m.type,false)); } renderConversationsList(); }
+function deleteConversation(id,e){ e.stopPropagation(); if(!confirm('Supprimer cette conversation ?')) return; conversations=conversations.filter(c=>c.id!==id); saveConversations(); if(currentConversationId===id){ conversations.length>0?loadConversation(conversations[0].id):newConversation(); } else renderConversationsList(); }
+function renderConversationsList(){ const list=document.getElementById('conversationsList'); list.innerHTML=''; conversations.forEach(c=>{ const item=document.createElement('button'); item.className='conversation-item'+(c.id===currentConversationId?' active':''); item.onclick=()=>loadConversation(c.id); item.innerHTML=`<span>${c.title}</span><button class="delete-btn" onclick="deleteConversation('${c.id}',event)">🗑️</button>`; list.appendChild(item); }); }
+function loadConversations(){ const stored=localStorage.getItem('convs_'+config.username); conversations=stored?JSON.parse(stored):[]; const cid=localStorage.getItem('current_conv_'+config.username); currentConversationId=cid||null; if(currentConversationId){ loadConversation(currentConversationId); } else if(conversations.length>0){ loadConversation(conversations[0].id); } else{ newConversation(); } }
+function saveConversations(){ localStorage.setItem('convs_'+config.username,JSON.stringify(conversations)); }
+
+// Messages
+function addMessage(content,type='user',save=true){ const chat=document.getElementById('chatContainer'); const div=document.createElement('div'); div.className='message '+type; div.innerHTML=`<div class="message-content">${content}</div>`; chat.appendChild(div); chat.scrollTop=chat.scrollHeight; if(save && currentConversationId){ const conv=conversations.find(c=>c.id===currentConversationId); if(conv){ conv.messages.push({type,content}); saveConversations(); } } }
+function autoResize(){ const input=document.getElementById('messageInput'); input.style.height='auto'; input.style.height=Math.min(input.scrollHeight,200)+'px'; }
+function handleKeyPress(e){ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); sendMessage(); } }
+
+// Envoyer message LLM via WebSocket
+async function sendMessage(){
+  const input=document.getElementById('messageInput'); const msg=input.value.trim(); if(!msg) return;
+  if(!isAuthenticated){ addMessage('⚠️ Veuillez vous connecter à Home Assistant.','error'); return; }
+  const conv=conversations.find(c=>c.id===currentConversationId); let msgAPI=msg;
+  if(conv && conv.messages.length>0){ const ctx=conv.messages.slice(-4).map(m=>`${m.type==='user'?'Moi':'Toi'}: ${m.content}`).join('\n'); msgAPI=`Voici le contexte de notre discussion :\n${ctx}\n\nMa nouvelle demande : ${msg}`; }
+  addMessage(msg,'user'); input.value=''; input.style.height='auto';
+  addMessage('<span class="loading"></span> En cours...','assistant',false);
+  try{
+    const payload={text:msgAPI,language:'fr',agent_id:config.assistant};
+    if(haConversationId) payload.conversation_id=haConversationId;
+    const result=await sendCommand('conversation/process',payload);
+    const chat=document.getElementById('chatContainer'); if(chat.lastChild.classList.contains('assistant')) chat.removeChild(chat.lastChild);
+    if(result.conversation_id){ haConversationId=result.conversation_id; const c=conversations.find(c=>c.id===currentConversationId); if(c){ c.haConversationId=haConversationId; saveConversations(); } }
+    const resp=result.response?.speech?.plain?.speech || 'Aucune réponse reçue.'; addMessage(resp,'assistant');
+  } catch(e){ const chat=document.getElementById('chatContainer'); if(chat.lastChild.innerHTML.includes('loading')) chat.removeChild(chat.lastChild); addMessage(`❌ Erreur: ${e.message}`,'error'); console.error(e); }
+}
+</script>
+</body>
+</html>
