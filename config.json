@@ -1,7 +1,7 @@
 {
   "name": "Jarvis LLM",
   "version": "1.0",
-  "slug": "jarvis_llm_gaillard",
+  "slug": "jarvis_llm",
   "description": "Interface LLM pour Home Assistant",
   "arch": ["amd64", "armv7", "armhf", "aarch64"],
   "startup": "application",
